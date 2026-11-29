@@ -186,7 +186,18 @@ jobs:
         with:
           path: source/.runtime-cache/macos-x64
           # Keep this prefix aligned with prune-actions-cache.yml family rules.
-          key: ${{ runner.os }}-runtime-macos-x64-bun-${{ env.BUN_VERSION }}-uv-${{ env.UV_VERSION }}-rg-${{ env.RIPGREP_VERSION }}-py-${{ steps.macos_x64_python_asset.outputs.asset_name }}
+          key: ${{ runner.os }}-runtime-macos-x64-bun-${{ env.BUN_VERSION }}-uv-${{ env.UV_VERSION }}-rg-${{ env.RIPGREP_VERSION }}-py-${{ steps.macos_x64_python_asset.outputs.asset_name }}-cua-${{ hashFiles('source/scripts/ensure-cua-driver.mjs') }}
+
+      - name: Fetch cua-driver (x64)
+        working-directory: source
+        env:
+          TAILOS_CUA_DRIVER_TARGET_PLATFORM: darwin
+          TAILOS_CUA_DRIVER_TARGET_ARCH: x64
+          TAILOS_CUA_DRIVER_CACHE_DIR: ${{ github.workspace }}/source/.runtime-cache/macos-x64/cua-driver
+        run: |
+          node scripts/ensure-cua-driver.mjs
+          test -x apps/desktop/resources/bin/cua-driver
+          apps/desktop/resources/bin/cua-driver --version
 
       - name: Prepare macOS x64 runtime binaries
         working-directory: source/apps/desktop
@@ -535,6 +546,10 @@ jobs:
             echo "Missing bundled agent-browser skill-data in macOS app resources" >&2
             exit 1
           fi
+          if ! find "$TMP_DIR" \( -path "*/${APP_NAME}.app/Contents/Resources/bin/cua-driver" -o -path "*/${LEGACY_APP_NAME}.app/Contents/Resources/bin/cua-driver" \) -type f | grep -q .; then
+            echo "Missing bundled cua-driver in macOS app resources" >&2
+            exit 1
+          fi
 
           APP_ARCHS=$(lipo -archs "$APP_BIN")
           echo "x64 app architectures: $APP_ARCHS"
@@ -779,7 +794,18 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: source/.runtime-cache/macos-arm64
-          key: ${{ runner.os }}-runtime-macos-arm64-bun-${{ env.BUN_VERSION }}-uv-${{ env.UV_VERSION }}-rg-${{ env.RIPGREP_VERSION }}-py-${{ steps.macos_arm64_python_asset.outputs.asset_name }}
+          key: ${{ runner.os }}-runtime-macos-arm64-bun-${{ env.BUN_VERSION }}-uv-${{ env.UV_VERSION }}-rg-${{ env.RIPGREP_VERSION }}-py-${{ steps.macos_arm64_python_asset.outputs.asset_name }}-cua-${{ hashFiles('source/scripts/ensure-cua-driver.mjs') }}
+
+      - name: Fetch cua-driver (arm64)
+        working-directory: source
+        env:
+          TAILOS_CUA_DRIVER_TARGET_PLATFORM: darwin
+          TAILOS_CUA_DRIVER_TARGET_ARCH: arm64
+          TAILOS_CUA_DRIVER_CACHE_DIR: ${{ github.workspace }}/source/.runtime-cache/macos-arm64/cua-driver
+        run: |
+          node scripts/ensure-cua-driver.mjs
+          test -x apps/desktop/resources/bin/cua-driver
+          apps/desktop/resources/bin/cua-driver --version
 
       - name: Prepare macOS arm64 runtime binaries
         working-directory: source/apps/desktop
@@ -1128,6 +1154,10 @@ jobs:
             echo "Missing bundled agent-browser skill-data in macOS app resources" >&2
             exit 1
           fi
+          if ! find "$TMP_DIR" \( -path "*/${APP_NAME}.app/Contents/Resources/bin/cua-driver" -o -path "*/${LEGACY_APP_NAME}.app/Contents/Resources/bin/cua-driver" \) -type f | grep -q .; then
+            echo "Missing bundled cua-driver in macOS app resources" >&2
+            exit 1
+          fi
 
           APP_ARCHS=$(lipo -archs "$APP_BIN")
           echo "arm64 app architectures: $APP_ARCHS"
@@ -1426,7 +1456,19 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: source/.runtime-cache/windows-x64
-          key: ${{ runner.os }}-runtime-windows-x64-bun-${{ env.BUN_VERSION }}-uv-${{ env.UV_VERSION }}-rg-${{ env.RIPGREP_VERSION }}-py-${{ steps.windows_python_asset.outputs.asset_name }}
+          key: ${{ runner.os }}-runtime-windows-x64-bun-${{ env.BUN_VERSION }}-uv-${{ env.UV_VERSION }}-rg-${{ env.RIPGREP_VERSION }}-py-${{ steps.windows_python_asset.outputs.asset_name }}-cua-${{ hashFiles('source/scripts/ensure-cua-driver.mjs') }}
+
+      - name: Fetch cua-driver
+        working-directory: source
+        shell: bash
+        env:
+          TAILOS_CUA_DRIVER_TARGET_PLATFORM: win32
+          TAILOS_CUA_DRIVER_TARGET_ARCH: x64
+          TAILOS_CUA_DRIVER_CACHE_DIR: ${{ github.workspace }}/source/.runtime-cache/windows-x64/cua-driver
+        run: |
+          node scripts/ensure-cua-driver.mjs
+          test -f apps/desktop/resources/bin/cua-driver.exe
+          apps/desktop/resources/bin/cua-driver.exe --version
 
       - name: Prepare Windows x64 runtime binaries
         working-directory: source/apps/desktop
@@ -1655,6 +1697,10 @@ jobs:
           fi
           if ! find "release/${VERSION}" -path '*/win-unpacked/resources/bin/agent-browser.exe' -type f | grep -q .; then
             echo "Missing bundled agent-browser.exe in Windows unpacked app resources" >&2
+            exit 1
+          fi
+          if ! find "release/${VERSION}" -path '*/win-unpacked/resources/bin/cua-driver.exe' -type f | grep -q .; then
+            echo "Missing bundled cua-driver.exe in Windows unpacked app resources" >&2
             exit 1
           fi
           if ! find "release/${VERSION}" -path '*/win-unpacked/resources/agent-browser/skill-data/core/SKILL.md' -type f | grep -q .; then
@@ -1914,7 +1960,18 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: source/.runtime-cache/linux-x64
-          key: Linux-runtime-linux-x64-bun-${{ env.BUN_VERSION }}-uv-${{ env.UV_VERSION }}-rg-${{ env.RIPGREP_VERSION }}-py-${{ steps.linux_x64_python_asset.outputs.asset_name }}
+          key: Linux-runtime-linux-x64-bun-${{ env.BUN_VERSION }}-uv-${{ env.UV_VERSION }}-rg-${{ env.RIPGREP_VERSION }}-py-${{ steps.linux_x64_python_asset.outputs.asset_name }}-cua-${{ hashFiles('source/scripts/ensure-cua-driver.mjs') }}
+
+      - name: Fetch cua-driver (linux x64)
+        working-directory: source
+        env:
+          TAILOS_CUA_DRIVER_TARGET_PLATFORM: linux
+          TAILOS_CUA_DRIVER_TARGET_ARCH: x64
+          TAILOS_CUA_DRIVER_CACHE_DIR: ${{ github.workspace }}/source/.runtime-cache/linux-x64/cua-driver
+        run: |
+          node scripts/ensure-cua-driver.mjs
+          test -x apps/desktop/resources/bin/cua-driver
+          apps/desktop/resources/bin/cua-driver --version
 
       - name: Prepare Linux x64 runtime binaries
         working-directory: source/apps/desktop
@@ -2127,6 +2184,7 @@ jobs:
           test -x "$ROOT/bin/bun"
           test -x "$ROOT/bin/uv"
           test -x "$ROOT/bin/agent-browser"
+          test -x "$ROOT/bin/cua-driver"
           test -f "$ROOT/agent-browser/skill-data/core/SKILL.md"
           test -e "$ROOT/runtime/python/bin/python"
           "$ROOT/runtime/python/bin/python" --version
@@ -2277,7 +2335,7 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: source/.runtime-cache/linux-arm64
-          key: Linux-runtime-linux-arm64-bun-${{ env.BUN_VERSION }}-uv-${{ env.UV_VERSION }}-rg-${{ env.RIPGREP_VERSION }}-py-${{ env.PYTHON_VERSION_SERIES }}
+          key: Linux-runtime-linux-arm64-bun-${{ env.BUN_VERSION }}-uv-${{ env.UV_VERSION }}-rg-${{ env.RIPGREP_VERSION }}-py-${{ env.PYTHON_VERSION_SERIES }}-cua-${{ hashFiles('source/scripts/ensure-cua-driver.mjs') }}
 
       - name: Fetch tailos runtime (linux arm64)
         working-directory: source
@@ -2301,18 +2359,23 @@ jobs:
           TAILOS_UV_TARGET_ARCH: arm64
           TAILOS_RG_TARGET_PLATFORM: linux
           TAILOS_RG_TARGET_ARCH: arm64
+          TAILOS_CUA_DRIVER_TARGET_PLATFORM: linux
+          TAILOS_CUA_DRIVER_TARGET_ARCH: arm64
+          TAILOS_CUA_DRIVER_CACHE_DIR: ${{ github.workspace }}/source/.runtime-cache/linux-arm64/cua-driver
         run: |
           node scripts/ensure-agent-browser.mjs --force
           node scripts/ensure-bundled-python.mjs
           node scripts/ensure-bun.mjs
           node scripts/ensure-uv.mjs
           node scripts/ensure-ripgrep.mjs
+          node scripts/ensure-cua-driver.mjs
 
           test -x apps/desktop/resources/bin/agent-browser
           test -f apps/desktop/resources/agent-browser/skill-data/core/SKILL.md
           test -x apps/desktop/resources/bin/bun
           test -x apps/desktop/resources/bin/uv
           test -x apps/desktop/resources/bin/rg
+          test -x apps/desktop/resources/bin/cua-driver
           test -e apps/desktop/resources/runtime/python/bin/python
           file apps/desktop/resources/bin/tailos apps/desktop/resources/bin/agent-browser apps/desktop/resources/bin/bun apps/desktop/resources/bin/uv apps/desktop/resources/bin/rg
           apps/desktop/resources/bin/bun --version
@@ -2423,6 +2486,7 @@ jobs:
           test -x "$ROOT/bin/bun"
           test -x "$ROOT/bin/uv"
           test -x "$ROOT/bin/agent-browser"
+          test -x "$ROOT/bin/cua-driver"
           test -f "$ROOT/agent-browser/skill-data/core/SKILL.md"
           test -e "$ROOT/runtime/python/bin/python"
           "$ROOT/runtime/python/bin/python" --version
