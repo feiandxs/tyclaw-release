@@ -11,7 +11,7 @@
 # agent-service/general-agent/runtime.lock.json 钉在 runtime-v1.51.0；已发布的 asset 不得覆盖或删除。
 #
 # 产物集（每平台一个归档 + .sha256 旁证；归档名与扁平结构与旧版相同，只是内容变少）：
-#   - macOS x64 / arm64 : tailos-ocr-worker
+#   - macOS arm64       : tailos-ocr-worker（2026-12 起不再出 darwin-x64，见 ty/triomate#4578）
 #   - Linux x64 / arm64 : tailos-ocr-worker
 #   - Windows x64       : tailos-ocr-worker.exe, tailos-command-runner.exe,
 #                         tailos-windows-sandbox-setup.exe, tailos-windows-sandbox-exec.exe
@@ -52,7 +52,6 @@ on:
         type: choice
         options:
           - all
-          - macos-x64
           - macos-arm64
           - linux-x64
           - linux-arm64
@@ -209,90 +208,6 @@ jobs:
           path: |
             ${{ steps.schema.outputs.asset }}
             ${{ steps.schema.outputs.asset }}.sha256
-          if-no-files-found: error
-
-  # ---------------------------------------------------------------------------
-  build-core-mac-x64:
-    needs: prepare-release
-    if: >-
-      ${{
-        (github.event_name == 'workflow_dispatch' && (github.event.inputs.os == 'all' || github.event.inputs.os == 'macos-x64')) ||
-        (github.event_name == 'repository_dispatch' && (github.event.client_payload.os == '' || github.event.client_payload.os == 'all' || github.event.client_payload.os == 'macos-x64'))
-      }}
-    runs-on: macos-15-intel
-    steps:
-      - name: Fetch ty/triomate source (crates/)
-        env:
-          GIT_LFS_SKIP_SMUDGE: "1"
-        run: |
-          REPO_URL="https://${{ secrets.GITLAB_DEPLOY_TOKEN_USER }}:${{ secrets.GITLAB_DEPLOY_TOKEN_PASS }}@${{ env.GITLAB_SOURCE_REPO }}"
-          git init -q source
-          git -C source remote add origin "$REPO_URL"
-          git -C source fetch --depth 1 origin "${{ needs.prepare-release.outputs.source_sha }}"
-          git -C source sparse-checkout set "${{ env.RUNTIME_SUBDIR }}"
-          git -C source checkout -q --detach FETCH_HEAD
-          git -C source rev-parse HEAD
-
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        # 注：crates/ 自带 rust-toolchain.toml（锁 1.94.1），
-        # 在 source/crates 内执行 cargo 时 rustup 会自动安装并使用该版本。
-
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: v2-rust-core
-          key: ${{ runner.arch }}
-          cache-bin: "false"
-          workspaces: |
-            source/crates -> target
-
-      - name: Build runtime helpers (mac x64)
-        working-directory: source/crates
-        run: |
-          rustup target add x86_64-apple-darwin
-          # 只构建 OCR worker；crate 缺失说明 ref 太旧，直接失败而不是产出缺文件的归档。
-          test -d tailos-ocr-worker
-          cargo build --release --locked -p tailos-ocr-worker --bins --target x86_64-apple-darwin
-          STAGE="$GITHUB_WORKSPACE/stage"
-          mkdir -p "$STAGE"
-          cp target/x86_64-apple-darwin/release/tailos-ocr-worker "$STAGE/"
-          chmod +x "$STAGE"/tailos-ocr-worker
-          file "$STAGE"/*
-
-      - name: Package + checksum
-        id: pkg
-        run: |
-          VERSION="${{ needs.prepare-release.outputs.version }}"
-          ASSET="tailos-runtime-${VERSION}-darwin-x64.tar.gz"
-          tar -czf "$ASSET" -C stage .
-          shasum -a 256 "$ASSET" | tee "${ASSET}.sha256"
-          echo "asset=$ASSET" >> "$GITHUB_OUTPUT"
-
-      - name: Upload to GitHub Release
-        if: needs.prepare-release.outputs.publish == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          TAG="runtime-v${{ needs.prepare-release.outputs.version }}"
-          ASSET="${{ steps.pkg.outputs.asset }}"
-          # 已发布的 asset 不得覆盖：旧版本归档含 Rust tailos，被 General Agent lock 钉住；
-          # 用旧版本号重跑会把它换成不含 tailos 的归档。已存在即失败，请 bump 版本号。
-          if gh release view "$TAG" --repo "${{ github.repository }}" --json assets --jq '.assets[].name' | grep -qxF "$ASSET"; then
-            echo "ASSET_EXISTS: $ASSET is already published for $TAG; refusing to overwrite. Bump the runtime version." >&2
-            exit 1
-          fi
-          gh release upload "$TAG" "$ASSET" "$ASSET.sha256" \
-            --repo "${{ github.repository }}"
-
-      - name: Upload dry-run artifact
-        if: needs.prepare-release.outputs.publish != 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: dry-run-darwin-x64
-          path: |
-            ${{ steps.pkg.outputs.asset }}
-            ${{ steps.pkg.outputs.asset }}.sha256
           if-no-files-found: error
 
   # ---------------------------------------------------------------------------
