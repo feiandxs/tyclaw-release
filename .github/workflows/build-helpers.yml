@@ -49,8 +49,6 @@ jobs:
         include:
           - platform: darwin-arm64
             runner: macos-15
-          - platform: darwin-x64
-            runner: macos-15-intel
           - platform: linux-arm64
             runner: ubuntu-22.04-arm
           - platform: linux-x64
@@ -63,10 +61,10 @@ jobs:
       PLATFORM: ${{ matrix.platform }}
       ASSET: tailos-helpers-${{ inputs.version }}-${{ matrix.platform }}.${{ matrix.platform == 'win32-x64' && 'zip' || 'tar.gz' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Fetch the pinned helper workspace
@@ -128,12 +126,12 @@ jobs:
             if ! sed -E 's/\x1b\[[0-9;]*m//g' "$probe_log" | grep -Ex '<-1073741502[[:space:]]*'; then
               exit 1
             fi
-            echo "::warning::$probe exited with STATUS_DLL_INIT_FAILED (0xC0000142) on windows-2025"
+            echo "$probe exited with STATUS_DLL_INIT_FAILED (0xC0000142) on windows-2025"
           done
           cargo build --release --locked --manifest-path "$manifest" --target-dir target --bins
       - name: Exercise native binaries and verify the archive
         run: python .github/scripts/helpers.py package
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: helpers-v${{ inputs.version }}-${{ matrix.platform }}
           path: |
@@ -147,19 +145,19 @@ jobs:
     needs: build
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: helpers-v${{ inputs.version }}-*
           path: artifacts
-      - name: Recheck all five archives and assemble manifest
+      - name: Recheck all four archives and assemble manifest
         run: python .github/scripts/helpers.py manifest
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: helpers-v${{ inputs.version }}-manifest
           path: |
