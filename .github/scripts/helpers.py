@@ -28,7 +28,6 @@ ORIGIN = {
 TARGETS = {
     "linux-x64": "x86_64-unknown-linux-gnu",
     "linux-arm64": "aarch64-unknown-linux-gnu",
-    "darwin-x64": "x86_64-apple-darwin",
     "darwin-arm64": "aarch64-apple-darwin",
     "win32-x64": "x86_64-pc-windows-msvc",
 }
@@ -125,18 +124,17 @@ def asset(platform):
 
 
 def check_architecture(data, platform):
-    x64 = platform.endswith("-x64")
-    if platform.startswith("linux-"):
+    if platform in ("linux-x64", "linux-arm64"):
         valid = data[:6] == b"\x7fELF\x02\x01" and data[18:20] == (
-            b">\0" if x64 else b"\xb7\0"
+            b">\0" if platform == "linux-x64" else b"\xb7\0"
         )
-    elif platform.startswith("darwin-"):
-        valid = data[:4] == b"\xcf\xfa\xed\xfe" and data[4:8] == (
-            b"\x07\0\0\x01" if x64 else b"\x0c\0\0\x01"
-        )
-    else:
+    elif platform == "darwin-arm64":
+        valid = data[:8] == b"\xcf\xfa\xed\xfe\x0c\0\0\x01"
+    elif platform == WINDOWS:
         offset = int.from_bytes(data[60:64], "little")
         valid = data[:2] == b"MZ" and data[offset : offset + 6] == b"PE\0\0\x64\x86"
+    else:
+        raise ValueError(f"unsupported platform: {platform}")
     require(valid, f"wrong binary architecture for {platform}")
 
 
@@ -238,7 +236,7 @@ def package(platform):
     worker = BIN / names(platform)[0]
     if platform == WINDOWS:
         check_windows()
-    elif platform.startswith("darwin-"):
+    elif platform == "darwin-arm64":
         subprocess.run(["otool", "-L", worker], check=True)
         subprocess.run(["vtool", "-show-build", worker], check=True)
     else:

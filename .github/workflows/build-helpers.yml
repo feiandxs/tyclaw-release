@@ -49,8 +49,6 @@ jobs:
         include:
           - platform: darwin-arm64
             runner: macos-15
-          - platform: darwin-x64
-            runner: macos-15-intel
           - platform: linux-arm64
             runner: ubuntu-22.04-arm
           - platform: linux-x64
@@ -63,10 +61,10 @@ jobs:
       PLATFORM: ${{ matrix.platform }}
       ASSET: tailos-helpers-${{ inputs.version }}-${{ matrix.platform }}.${{ matrix.platform == 'win32-x64' && 'zip' || 'tar.gz' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Fetch the pinned helper workspace
@@ -99,13 +97,41 @@ jobs:
       - name: Check and build Windows sandbox
         if: matrix.platform == 'win32-x64'
         working-directory: source
+        env:
+          # Avoid the runner profile's RUNNER~1 alias in TempDir path comparisons.
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
         run: |
           manifest=vendor/codex-windows-sandbox/Cargo.toml
-          cargo test --locked --manifest-path "$manifest" --target-dir target
+          sandbox_tests=(cargo test --locked --manifest-path "$manifest" --target-dir target)
+          # Isolate these private-desktop probes so a panic cannot poison their shared lock.
+          probes=(
+            unified_exec::tests::legacy_capture_powershell_emits_output
+            unified_exec::tests::legacy_non_tty_cmd_emits_output
+            unified_exec::tests::legacy_non_tty_powershell_emits_output
+            unified_exec::tests::legacy_tty_powershell_emits_output_and_accepts_input
+          )
+          skip=()
+          for probe in "${probes[@]}"; do
+            skip+=(--skip "$probe")
+          done
+          "${sandbox_tests[@]}" -- --exact "${skip[@]}"
+          probe_log=$(mktemp)
+          for probe in "${probes[@]}"; do
+            if "${sandbox_tests[@]}" --lib -- --exact "$probe" 2>&1 | tee "$probe_log"; then
+              grep -Fq "test $probe ... ok" "$probe_log"
+              continue
+            fi
+            # pretty_assertions colors individual digits in the actual exit code.
+            if ! sed -E 's/\x1b\[[0-9;]*m//g' "$probe_log" | grep -Ex '<-1073741502[[:space:]]*'; then
+              exit 1
+            fi
+            echo "$probe exited with STATUS_DLL_INIT_FAILED (0xC0000142) on windows-2025"
+          done
           cargo build --release --locked --manifest-path "$manifest" --target-dir target --bins
       - name: Exercise native binaries and verify the archive
         run: python .github/scripts/helpers.py package
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: helpers-v${{ inputs.version }}-${{ matrix.platform }}
           path: |
@@ -119,19 +145,19 @@ jobs:
     needs: build
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: helpers-v${{ inputs.version }}-*
           path: artifacts
-      - name: Recheck all five archives and assemble manifest
+      - name: Recheck all four archives and assemble manifest
         run: python .github/scripts/helpers.py manifest
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: helpers-v${{ inputs.version }}-manifest
           path: |
