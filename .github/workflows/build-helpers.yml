@@ -1,0 +1,141 @@
+name: Build helpers (shadow)
+run-name: helpers-v${{ inputs.version }} at ${{ inputs.source_sha }} (shadow)
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Full 40-character ty/tailos-core commit SHA
+        required: true
+        type: string
+      version:
+        description: Cargo workspace version (without v)
+        required: true
+        type: string
+      publish:
+        description: Only false is supported during shadow builds
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  SOURCE_SHA: ${{ inputs.source_sha }}
+  VERSION: ${{ inputs.version }}
+  WORKFLOW_SHA: ${{ github.workflow_sha }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  validate:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Require a shadow build at a fixed commit
+        env:
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          [[ "$PUBLISH" == false ]]
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+
+  build:
+    needs: validate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: darwin-arm64
+            runner: macos-15
+          - platform: darwin-x64
+            runner: macos-15-intel
+          - platform: linux-arm64
+            runner: ubuntu-22.04-arm
+          - platform: linux-x64
+            runner: ubuntu-22.04
+          - platform: win32-x64
+            runner: windows-2025
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      ASSET: tailos-helpers-${{ inputs.version }}-${{ matrix.platform }}.${{ matrix.platform == 'win32-x64' && 'zip' || 'tar.gz' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Fetch the pinned helper workspace
+        env:
+          DEPLOY_USER: ${{ secrets.TAILOS_CORE_DEPLOY_TOKEN_USER }}
+          DEPLOY_PASS: ${{ secrets.TAILOS_CORE_DEPLOY_TOKEN_PASS }}
+        run: |
+          : "${DEPLOY_USER:?Missing tailos-core read_repository deploy user}"
+          : "${DEPLOY_PASS:?Missing tailos-core read_repository deploy token}"
+          auth=$(printf '%s:%s' "$DEPLOY_USER" "$DEPLOY_PASS" | base64 | tr -d '\r\n')
+          echo "::add-mask::$auth"
+          git init -q source
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader \
+            GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
+            git -C source fetch -q --no-tags --depth=1 \
+              https://gitlab.apexdata.com.cn/ty/tailos-core.git "$SOURCE_SHA"
+          [[ "$(git -C source rev-parse FETCH_HEAD)" == "$SOURCE_SHA" ]]
+      - name: Verify inputs and native toolchain
+        run: |
+          git -C source -c core.autocrlf=false checkout -q --detach FETCH_HEAD
+          [[ "$(git -C source rev-parse HEAD)" == "$SOURCE_SHA" ]]
+          python -m pip install --only-binary=:all: Pillow==12.2.0
+          python .github/scripts/helpers.py prepare
+      - name: Check and build OCR
+        working-directory: source
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo build --release --locked -p tailos-ocr-worker --bins
+      - name: Check and build Windows sandbox
+        if: matrix.platform == 'win32-x64'
+        working-directory: source
+        run: |
+          manifest=vendor/codex-windows-sandbox/Cargo.toml
+          cargo test --locked --manifest-path "$manifest" --target-dir target
+          cargo build --release --locked --manifest-path "$manifest" --target-dir target --bins
+      - name: Exercise native binaries and verify the archive
+        run: python .github/scripts/helpers.py package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: helpers-v${{ inputs.version }}-${{ matrix.platform }}
+          path: |
+            dist/${{ env.ASSET }}
+            dist/${{ env.ASSET }}.sha256
+            dist/metadata.json
+          if-no-files-found: error
+          retention-days: 7
+
+  manifest:
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: helpers-v${{ inputs.version }}-*
+          path: artifacts
+      - name: Recheck all five archives and assemble manifest
+        run: python .github/scripts/helpers.py manifest
+      - uses: actions/upload-artifact@v4
+        with:
+          name: helpers-v${{ inputs.version }}-manifest
+          path: |
+            dist/manifest.json
+            dist/manifest.json.sha256
+          if-no-files-found: error
+          retention-days: 7
