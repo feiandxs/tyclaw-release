@@ -926,7 +926,7 @@ jobs:
           BUN_ARCHIVE="bun-windows-x64.zip"
           BUN_ASSET_URL="https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/${BUN_ARCHIVE}"
           download_cached "$BUN_ASSET_URL" "$CACHE_DIR/$BUN_ARCHIVE"
-          unzip -o "$CACHE_DIR/$BUN_ARCHIVE" -d "$TMP_DIR/bun-extract"
+          python -m zipfile -e "$CACHE_DIR/$BUN_ARCHIVE" "$TMP_DIR/bun-extract"
           cp "$TMP_DIR/bun-extract/bun-windows-x64/bun.exe" resources/bin/bun.exe
           echo "bun downloaded: $(ls -lh resources/bin/bun.exe)"
           resources/bin/bun.exe --version
@@ -934,7 +934,7 @@ jobs:
           UV_ARCHIVE="uv-x86_64-pc-windows-msvc.zip"
           UV_ASSET_URL="https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/${UV_ARCHIVE}"
           download_cached "$UV_ASSET_URL" "$CACHE_DIR/$UV_ARCHIVE"
-          unzip -o "$CACHE_DIR/$UV_ARCHIVE" -d "$TMP_DIR/uv-extract"
+          python -m zipfile -e "$CACHE_DIR/$UV_ARCHIVE" "$TMP_DIR/uv-extract"
           cp "$TMP_DIR/uv-extract/uv.exe" resources/bin/uv.exe
           echo "uv downloaded: $(ls -lh resources/bin/uv.exe)"
           resources/bin/uv.exe --version
@@ -942,7 +942,7 @@ jobs:
           RG_ARCHIVE="ripgrep-${RIPGREP_VERSION}-x86_64-pc-windows-msvc.zip"
           RG_ASSET_URL="https://github.com/BurntSushi/ripgrep/releases/download/${RIPGREP_VERSION}/${RG_ARCHIVE}"
           download_cached "$RG_ASSET_URL" "$CACHE_DIR/$RG_ARCHIVE"
-          unzip -o "$CACHE_DIR/$RG_ARCHIVE" -d "$TMP_DIR/rg-extract"
+          python -m zipfile -e "$CACHE_DIR/$RG_ARCHIVE" "$TMP_DIR/rg-extract"
           RG_DIR="$TMP_DIR/rg-extract/ripgrep-${RIPGREP_VERSION}-x86_64-pc-windows-msvc"
           cp "$RG_DIR/rg.exe" resources/bin/rg.exe
           echo "ripgrep downloaded: $(ls -lh resources/bin/rg.exe)"
