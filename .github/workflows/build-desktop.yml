@@ -71,13 +71,19 @@ jobs:
         with:
           version: ${{ env.PNPM_VERSION }}
 
-      - name: Read source commit
+      - name: Read source commit and toolchain layout
         id: git_ref
         working-directory: source
         run: |
           SHORT_SHA=$(git rev-parse --short=7 HEAD)
           echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
           echo "Source short SHA: $SHORT_SHA"
+          # Releases tagged before the scripts reorganization use the flat layout.
+          toolchain_scripts_dir=scripts/toolchain
+          if [ ! -d "$toolchain_scripts_dir" ]; then
+            toolchain_scripts_dir=scripts
+          fi
+          echo "TOOLCHAIN_SCRIPTS_DIR=$toolchain_scripts_dir" >> "$GITHUB_ENV"
 
       - name: Setup Node.js
         uses: actions/setup-node@v6
@@ -114,7 +120,7 @@ jobs:
         working-directory: source
         run: |
           # 从 tailos-core 的 Release 按 runner 架构拉取预编译 runtime（替代本地 cargo 构建）。
-          node scripts/ensure-tailos-cli.mjs --force
+          node "$TOOLCHAIN_SCRIPTS_DIR/ensure-tailos-cli.mjs" --force
           test -x apps/desktop/resources/bin/tailos
           test -x apps/desktop/resources/bin/tailos-python-shim
           file apps/desktop/resources/bin/tailos*
@@ -125,7 +131,7 @@ jobs:
           TAILOS_AGENT_BROWSER_TARGET_PLATFORM: darwin
           TAILOS_AGENT_BROWSER_TARGET_ARCH: arm64
         run: |
-          node scripts/ensure-agent-browser.mjs --force
+          node "$TOOLCHAIN_SCRIPTS_DIR/ensure-agent-browser.mjs" --force
           test -x apps/desktop/resources/bin/agent-browser
           test -f apps/desktop/resources/agent-browser/skill-data/core/SKILL.md
           apps/desktop/resources/bin/agent-browser --version
@@ -180,7 +186,7 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: source/.runtime-cache/macos-arm64
-          key: ${{ runner.os }}-runtime-macos-arm64-bun-${{ env.BUN_VERSION }}-uv-${{ env.UV_VERSION }}-rg-${{ env.RIPGREP_VERSION }}-py-${{ steps.macos_arm64_python_asset.outputs.asset_name }}-cua-${{ hashFiles('source/scripts/ensure-cua-driver.mjs') }}
+          key: ${{ runner.os }}-runtime-macos-arm64-bun-${{ env.BUN_VERSION }}-uv-${{ env.UV_VERSION }}-rg-${{ env.RIPGREP_VERSION }}-py-${{ steps.macos_arm64_python_asset.outputs.asset_name }}-cua-${{ hashFiles(format('source/{0}/ensure-cua-driver.mjs', env.TOOLCHAIN_SCRIPTS_DIR)) }}
 
       - name: Fetch cua-driver (arm64)
         working-directory: source
@@ -189,7 +195,7 @@ jobs:
           TAILOS_CUA_DRIVER_TARGET_ARCH: arm64
           TAILOS_CUA_DRIVER_CACHE_DIR: ${{ github.workspace }}/source/.runtime-cache/macos-arm64/cua-driver
         run: |
-          node scripts/ensure-cua-driver.mjs
+          node "$TOOLCHAIN_SCRIPTS_DIR/ensure-cua-driver.mjs"
           test -x apps/desktop/resources/bin/cua-driver
           apps/desktop/resources/bin/cua-driver --version
 
@@ -680,7 +686,7 @@ jobs:
         with:
           version: ${{ env.PNPM_VERSION }}
 
-      - name: Read source commit
+      - name: Read source commit and toolchain layout
         id: git_ref
         working-directory: source
         shell: bash
@@ -688,6 +694,12 @@ jobs:
           SHORT_SHA=$(git rev-parse --short=7 HEAD)
           echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
           echo "Source short SHA: $SHORT_SHA"
+          # Releases tagged before the scripts reorganization use the flat layout.
+          toolchain_scripts_dir=scripts/toolchain
+          if [ ! -d "$toolchain_scripts_dir" ]; then
+            toolchain_scripts_dir=scripts
+          fi
+          echo "TOOLCHAIN_SCRIPTS_DIR=$toolchain_scripts_dir" >> "$GITHUB_ENV"
 
       - name: Setup Node.js
         uses: actions/setup-node@v6
@@ -727,7 +739,7 @@ jobs:
         run: |
           # 从 tailos-core 的 Release 拉取预编译 runtime（替代本地 cargo 构建）。
           # win32-x64 归档含全部 4 个二进制（主 CLI + python-shim + 沙箱辅助 bin），解包即得。
-          node scripts/ensure-tailos-cli.mjs --force
+          node "$TOOLCHAIN_SCRIPTS_DIR/ensure-tailos-cli.mjs" --force
           test -f apps/desktop/resources/bin/tailos.exe
           test -f apps/desktop/resources/bin/tailos-python-shim.exe
           test -f apps/desktop/resources/bin/tailos-command-runner.exe
@@ -740,7 +752,7 @@ jobs:
           TAILOS_AGENT_BROWSER_TARGET_PLATFORM: win32
           TAILOS_AGENT_BROWSER_TARGET_ARCH: x64
         run: |
-          node scripts/ensure-agent-browser.mjs --force
+          node "$TOOLCHAIN_SCRIPTS_DIR/ensure-agent-browser.mjs" --force
           test -f apps/desktop/resources/bin/agent-browser.exe
           test -f apps/desktop/resources/agent-browser/skill-data/core/SKILL.md
           apps/desktop/resources/bin/agent-browser.exe --version
@@ -842,7 +854,7 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: source/.runtime-cache/windows-x64
-          key: ${{ runner.os }}-runtime-windows-x64-bun-${{ env.BUN_VERSION }}-uv-${{ env.UV_VERSION }}-rg-${{ env.RIPGREP_VERSION }}-py-${{ steps.windows_python_asset.outputs.asset_name }}-cua-${{ hashFiles('source/scripts/ensure-cua-driver.mjs') }}
+          key: ${{ runner.os }}-runtime-windows-x64-bun-${{ env.BUN_VERSION }}-uv-${{ env.UV_VERSION }}-rg-${{ env.RIPGREP_VERSION }}-py-${{ steps.windows_python_asset.outputs.asset_name }}-cua-${{ hashFiles(format('source/{0}/ensure-cua-driver.mjs', env.TOOLCHAIN_SCRIPTS_DIR)) }}
 
       - name: Fetch cua-driver
         working-directory: source
@@ -852,7 +864,7 @@ jobs:
           TAILOS_CUA_DRIVER_TARGET_ARCH: x64
           TAILOS_CUA_DRIVER_CACHE_DIR: ${{ github.workspace }}/source/.runtime-cache/windows-x64/cua-driver
         run: |
-          node scripts/ensure-cua-driver.mjs
+          node "$TOOLCHAIN_SCRIPTS_DIR/ensure-cua-driver.mjs"
           test -f apps/desktop/resources/bin/cua-driver.exe
           apps/desktop/resources/bin/cua-driver.exe --version
 
@@ -1240,13 +1252,19 @@ jobs:
         with:
           version: ${{ env.PNPM_VERSION }}
 
-      - name: Read source commit
+      - name: Read source commit and toolchain layout
         id: git_ref
         working-directory: source
         run: |
           SHORT_SHA=$(git rev-parse --short=7 HEAD)
           echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
           echo "Source short SHA: $SHORT_SHA"
+          # Releases tagged before the scripts reorganization use the flat layout.
+          toolchain_scripts_dir=scripts/toolchain
+          if [ ! -d "$toolchain_scripts_dir" ]; then
+            toolchain_scripts_dir=scripts
+          fi
+          echo "TOOLCHAIN_SCRIPTS_DIR=$toolchain_scripts_dir" >> "$GITHUB_ENV"
 
       - name: Setup Node.js
         uses: actions/setup-node@v6
@@ -1280,7 +1298,7 @@ jobs:
       - name: Fetch tailos runtime (linux x64)
         working-directory: source
         run: |
-          node scripts/ensure-tailos-cli.mjs --force
+          node "$TOOLCHAIN_SCRIPTS_DIR/ensure-tailos-cli.mjs" --force
           test -x apps/desktop/resources/bin/tailos
           test -x apps/desktop/resources/bin/tailos-python-shim
           file apps/desktop/resources/bin/tailos*
@@ -1291,7 +1309,7 @@ jobs:
           TAILOS_AGENT_BROWSER_TARGET_PLATFORM: linux
           TAILOS_AGENT_BROWSER_TARGET_ARCH: x64
         run: |
-          node scripts/ensure-agent-browser.mjs --force
+          node "$TOOLCHAIN_SCRIPTS_DIR/ensure-agent-browser.mjs" --force
           test -x apps/desktop/resources/bin/agent-browser
           test -f apps/desktop/resources/agent-browser/skill-data/core/SKILL.md
           apps/desktop/resources/bin/agent-browser --version
@@ -1346,7 +1364,7 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: source/.runtime-cache/linux-x64
-          key: Linux-runtime-linux-x64-bun-${{ env.BUN_VERSION }}-uv-${{ env.UV_VERSION }}-rg-${{ env.RIPGREP_VERSION }}-py-${{ steps.linux_x64_python_asset.outputs.asset_name }}-cua-${{ hashFiles('source/scripts/ensure-cua-driver.mjs') }}
+          key: Linux-runtime-linux-x64-bun-${{ env.BUN_VERSION }}-uv-${{ env.UV_VERSION }}-rg-${{ env.RIPGREP_VERSION }}-py-${{ steps.linux_x64_python_asset.outputs.asset_name }}-cua-${{ hashFiles(format('source/{0}/ensure-cua-driver.mjs', env.TOOLCHAIN_SCRIPTS_DIR)) }}
 
       - name: Fetch cua-driver (linux x64)
         working-directory: source
@@ -1355,7 +1373,7 @@ jobs:
           TAILOS_CUA_DRIVER_TARGET_ARCH: x64
           TAILOS_CUA_DRIVER_CACHE_DIR: ${{ github.workspace }}/source/.runtime-cache/linux-x64/cua-driver
         run: |
-          node scripts/ensure-cua-driver.mjs
+          node "$TOOLCHAIN_SCRIPTS_DIR/ensure-cua-driver.mjs"
           test -x apps/desktop/resources/bin/cua-driver
           apps/desktop/resources/bin/cua-driver --version
 
@@ -1679,13 +1697,19 @@ jobs:
         with:
           version: ${{ env.PNPM_VERSION }}
 
-      - name: Read source commit
+      - name: Read source commit and toolchain layout
         id: git_ref
         working-directory: source
         run: |
           SHORT_SHA=$(git rev-parse --short=7 HEAD)
           echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
           echo "Source short SHA: $SHORT_SHA"
+          # Releases tagged before the scripts reorganization use the flat layout.
+          toolchain_scripts_dir=scripts/toolchain
+          if [ ! -d "$toolchain_scripts_dir" ]; then
+            toolchain_scripts_dir=scripts
+          fi
+          echo "TOOLCHAIN_SCRIPTS_DIR=$toolchain_scripts_dir" >> "$GITHUB_ENV"
 
       - name: Setup Node.js
         uses: actions/setup-node@v6
@@ -1721,12 +1745,12 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: source/.runtime-cache/linux-arm64
-          key: Linux-runtime-linux-arm64-bun-${{ env.BUN_VERSION }}-uv-${{ env.UV_VERSION }}-rg-${{ env.RIPGREP_VERSION }}-py-${{ env.PYTHON_VERSION_SERIES }}-cua-${{ hashFiles('source/scripts/ensure-cua-driver.mjs') }}
+          key: Linux-runtime-linux-arm64-bun-${{ env.BUN_VERSION }}-uv-${{ env.UV_VERSION }}-rg-${{ env.RIPGREP_VERSION }}-py-${{ env.PYTHON_VERSION_SERIES }}-cua-${{ hashFiles(format('source/{0}/ensure-cua-driver.mjs', env.TOOLCHAIN_SCRIPTS_DIR)) }}
 
       - name: Fetch tailos runtime (linux arm64)
         working-directory: source
         run: |
-          node scripts/ensure-tailos-cli.mjs --force
+          node "$TOOLCHAIN_SCRIPTS_DIR/ensure-tailos-cli.mjs" --force
           test -x apps/desktop/resources/bin/tailos
           test -x apps/desktop/resources/bin/tailos-python-shim
           file apps/desktop/resources/bin/tailos*
@@ -1749,12 +1773,12 @@ jobs:
           TAILOS_CUA_DRIVER_TARGET_ARCH: arm64
           TAILOS_CUA_DRIVER_CACHE_DIR: ${{ github.workspace }}/source/.runtime-cache/linux-arm64/cua-driver
         run: |
-          node scripts/ensure-agent-browser.mjs --force
-          node scripts/ensure-bundled-python.mjs
-          node scripts/ensure-bun.mjs
-          node scripts/ensure-uv.mjs
-          node scripts/ensure-ripgrep.mjs
-          node scripts/ensure-cua-driver.mjs
+          node "$TOOLCHAIN_SCRIPTS_DIR/ensure-agent-browser.mjs" --force
+          node "$TOOLCHAIN_SCRIPTS_DIR/ensure-bundled-python.mjs"
+          node "$TOOLCHAIN_SCRIPTS_DIR/ensure-bun.mjs"
+          node "$TOOLCHAIN_SCRIPTS_DIR/ensure-uv.mjs"
+          node "$TOOLCHAIN_SCRIPTS_DIR/ensure-ripgrep.mjs"
+          node "$TOOLCHAIN_SCRIPTS_DIR/ensure-cua-driver.mjs"
 
           test -x apps/desktop/resources/bin/agent-browser
           test -f apps/desktop/resources/agent-browser/skill-data/core/SKILL.md

@@ -6,7 +6,7 @@
 # （任何人/CI 无需 token 直链下载）。
 #
 # 不再编译 Rust `tailos` 主二进制、tailos-python-shim、tailos-browser-host：桌面端的 tailos / shim /
-# browser-host 由 core-v2（Go）在桌面打包时构建（scripts/ensure-tailos-cli.mjs），这里只出 Rust 辅助程序。
+# browser-host 由 core-v2（Go）在桌面打包时构建（scripts/toolchain/ensure-tailos-cli.mjs），这里只出 Rust 辅助程序。
 # 已发布版本（含 runtime-v1.51.0 / v1.52.0 及更早）的归档仍含 Rust tailos，服务端 General Agent 的
 # agent-service/general-agent/runtime.lock.json 钉在 runtime-v1.51.0；已发布的 asset 不得覆盖或删除。
 #
