@@ -23,7 +23,7 @@ ORIGIN = {
     "sourceProject": "ty/tailos-core",
     "sourceSha": os.environ["SOURCE_SHA"],
     "workflowSha": os.environ["WORKFLOW_SHA"],
-    "protocol": {"ocr": "stdio-line-v1", "windowsExec": 1},
+    "protocol": {"ocr": "stdio-line-v1", "windowsExec": 2},
 }
 TARGETS = {
     "linux-x64": "x86_64-unknown-linux-gnu",
@@ -194,7 +194,15 @@ def check_windows():
         "cwd": "C:\\",
         "sandboxMode": "read-only",
         "networkMode": "disabled",
-        "proxyPort": 1,
+        "proxyPort": 18923,
+        "device": {
+            "writableRoots": [],
+            "readOnlyRoots": [],
+            "deniedDirs": [],
+            "protectedHostPaths": [],
+            "toolPaths": [],
+            "runtime": "C:/",
+        },
         "sandboxHome": "C:\\",
     }
     result = subprocess.run(
@@ -208,9 +216,9 @@ def check_windows():
     reply = json.loads(result.stdout)
     require(
         result.returncode == 2
-        and reply["version"] == 1
+        and reply["version"] == ORIGIN["protocol"]["windowsExec"]
         and reply["status"] == "error"
-        and "unsupported request version" in reply["error"],
+        and "unsupported sandbox protocol or proxy port" in reply["error"],
         "unexpected Windows exec protocol",
     )
 
