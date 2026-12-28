@@ -20,6 +20,10 @@ on:
         description: "Git tag to build (optional, defaults to default branch HEAD)"
         required: false
         type: string
+      sha:
+        description: "Expected full commit SHA for the tag (optional)"
+        required: false
+        type: string
 
 # Artifact publication updates mutable metadata and prunes stale objects. Serialize runs so
 # an older Preview build cannot remove assets referenced by a newer dev-mac.yml.
@@ -28,6 +32,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  TAG: ${{ github.event.inputs.tag || github.event.client_payload.tag }}
+  EXPECTED_SHA: ${{ github.event.inputs.sha || github.event.client_payload.sha }}
   PNPM_VERSION: "11.1.1"
   NODE_VERSION: "22"
   GO_VERSION: "1.26.11"
@@ -50,17 +56,23 @@ jobs:
       }}
     runs-on: macos-latest
     steps:
+      - uses: actions/checkout@v7
+        if: env.TAG != ''
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
       - name: Clone source from GitLab
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ github.event.inputs.tag }}"
-          else
-            TAG="${{ github.event.client_payload.tag }}"
-          fi
           REPO_URL="https://${{ secrets.GITLAB_DEPLOY_TOKEN_USER }}:${{ secrets.GITLAB_DEPLOY_TOKEN_PASS }}@gitlab.apexdata.com.cn/ty/triomate.git"
           if [ -n "$TAG" ]; then
-            echo "Cloning tagged source: $TAG"
+            [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
             git clone --depth 1 --branch "$TAG" "$REPO_URL" source
+            commit=$(git -C source rev-parse --verify "refs/tags/${TAG}^{commit}")
+            if [[ "$(git -C source rev-parse HEAD)" != "$commit" ||
+                  ( -n "$EXPECTED_SHA" && "$commit" != "$EXPECTED_SHA" ) ]]; then
+              echo "Release tag, checkout and expected SHA disagree" >&2
+              exit 1
+            fi
           else
             echo "No tag provided, cloning default branch HEAD"
             git clone --depth 1 "$REPO_URL" source
@@ -321,11 +333,6 @@ jobs:
       - name: Resolve desktop release channel
         id: release_channel
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ github.event.inputs.tag }}"
-          else
-            TAG="${{ github.event.client_payload.tag }}"
-          fi
 
           if [ -n "$TAG" ]; then
             echo "desktop_channel=prod" >> "$GITHUB_OUTPUT"
@@ -362,11 +369,6 @@ jobs:
       - name: Resolve upload channel
         id: upload
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ github.event.inputs.tag }}"
-          else
-            TAG="${{ github.event.client_payload.tag }}"
-          fi
 
           if [ -n "$TAG" ]; then
             echo "artifact_version=${{ steps.pkg.outputs.version }}" >> "$GITHUB_OUTPUT"
@@ -620,6 +622,12 @@ jobs:
             test -f "$STAGING_DIR/$EXPECTED_DMG" || { echo "Missing staged preview DMG: $EXPECTED_DMG" >&2; exit 1; }
             test -f "$STAGING_DIR/$EXPECTED_ZIP" || { echo "Missing staged preview ZIP: $EXPECTED_ZIP" >&2; exit 1; }
             test -f "$STAGING_DIR/$EXPECTED_ZIP.blockmap" || { echo "Missing staged preview ZIP blockmap: $EXPECTED_ZIP.blockmap" >&2; exit 1; }
+          fi
+
+          if [ "${{ steps.upload.outputs.explicit_tag }}" = "true" ]; then
+            set -o pipefail
+            aws s3 cp "${MAC_TARGET}/latest-mac.yml" - --endpoint-url "${{ secrets.R2_ENDPOINT }}" |
+              python3 "$GITHUB_WORKSPACE/.github/scripts/check-stable.py" "$TAG" "$RELEASE_DIR/latest-mac.yml"
           fi
 
           for f in "$STAGING_DIR"/*; do
@@ -1228,17 +1236,23 @@ jobs:
       - name: Install deb packaging tools
         run: sudo apt-get update && sudo apt-get install -y git-lfs fakeroot dpkg xvfb
 
+      - uses: actions/checkout@v7
+        if: env.TAG != ''
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
       - name: Clone source from GitLab
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ github.event.inputs.tag }}"
-          else
-            TAG="${{ github.event.client_payload.tag }}"
-          fi
           REPO_URL="https://${{ secrets.GITLAB_DEPLOY_TOKEN_USER }}:${{ secrets.GITLAB_DEPLOY_TOKEN_PASS }}@gitlab.apexdata.com.cn/ty/triomate.git"
           if [ -n "$TAG" ]; then
-            echo "Cloning tagged source: $TAG"
+            [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
             git clone --depth 1 --branch "$TAG" "$REPO_URL" source
+            commit=$(git -C source rev-parse --verify "refs/tags/${TAG}^{commit}")
+            if [[ "$(git -C source rev-parse HEAD)" != "$commit" ||
+                  ( -n "$EXPECTED_SHA" && "$commit" != "$EXPECTED_SHA" ) ]]; then
+              echo "Release tag, checkout and expected SHA disagree" >&2
+              exit 1
+            fi
           else
             echo "No tag provided, cloning default branch HEAD"
             git clone --depth 1 "$REPO_URL" source
@@ -1498,11 +1512,6 @@ jobs:
       - name: Resolve desktop release channel
         id: release_channel
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ github.event.inputs.tag }}"
-          else
-            TAG="${{ github.event.client_payload.tag }}"
-          fi
 
           if [ -n "$TAG" ]; then
             echo "desktop_channel=prod" >> "$GITHUB_OUTPUT"
@@ -1539,11 +1548,6 @@ jobs:
       - name: Resolve upload channel
         id: upload
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ github.event.inputs.tag }}"
-          else
-            TAG="${{ github.event.client_payload.tag }}"
-          fi
 
           if [ -n "$TAG" ]; then
             echo "artifact_version=${{ steps.pkg.outputs.version }}" >> "$GITHUB_OUTPUT"
@@ -1638,6 +1642,12 @@ jobs:
             done
           fi
 
+          if [ "${{ steps.upload.outputs.explicit_tag }}" = "true" ]; then
+            set -o pipefail
+            aws s3 cp "${LINUX_TARGET}/latest-linux.yml" - --endpoint-url "${{ secrets.R2_ENDPOINT }}" |
+              python3 "$GITHUB_WORKSPACE/.github/scripts/check-stable.py" "$TAG" "$STAGING_DIR/$METADATA_FILE"
+          fi
+
           for f in "$STAGING_DIR"/*; do
             [ -f "$f" ] || continue
             echo "Uploading $(basename "$f") to linux/x64..."
@@ -1671,17 +1681,23 @@ jobs:
           sudo gem install fpm --no-document
           fpm --version
 
+      - uses: actions/checkout@v7
+        if: env.TAG != ''
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
       - name: Clone source from GitLab
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ github.event.inputs.tag }}"
-          else
-            TAG="${{ github.event.client_payload.tag }}"
-          fi
           REPO_URL="https://${{ secrets.GITLAB_DEPLOY_TOKEN_USER }}:${{ secrets.GITLAB_DEPLOY_TOKEN_PASS }}@gitlab.apexdata.com.cn/ty/triomate.git"
           if [ -n "$TAG" ]; then
-            echo "Cloning tagged source: $TAG"
+            [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
             git clone --depth 1 --branch "$TAG" "$REPO_URL" source
+            commit=$(git -C source rev-parse --verify "refs/tags/${TAG}^{commit}")
+            if [[ "$(git -C source rev-parse HEAD)" != "$commit" ||
+                  ( -n "$EXPECTED_SHA" && "$commit" != "$EXPECTED_SHA" ) ]]; then
+              echo "Release tag, checkout and expected SHA disagree" >&2
+              exit 1
+            fi
           else
             echo "No tag provided, cloning default branch HEAD"
             git clone --depth 1 "$REPO_URL" source
@@ -1803,11 +1819,6 @@ jobs:
       - name: Resolve desktop release channel
         id: release_channel
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ github.event.inputs.tag }}"
-          else
-            TAG="${{ github.event.client_payload.tag }}"
-          fi
 
           if [ -n "$TAG" ]; then
             echo "desktop_channel=prod" >> "$GITHUB_OUTPUT"
@@ -1844,11 +1855,6 @@ jobs:
       - name: Resolve upload channel
         id: upload
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ github.event.inputs.tag }}"
-          else
-            TAG="${{ github.event.client_payload.tag }}"
-          fi
 
           if [ -n "$TAG" ]; then
             echo "artifact_version=${{ steps.pkg.outputs.version }}" >> "$GITHUB_OUTPUT"
@@ -1957,6 +1963,12 @@ jobs:
               aws s3 rm "${LINUX_TARGET}/$existing" \
                 --endpoint-url "${{ secrets.R2_ENDPOINT }}"
             done
+          fi
+
+          if [ "${{ steps.upload.outputs.explicit_tag }}" = "true" ]; then
+            set -o pipefail
+            aws s3 cp "${LINUX_TARGET}/latest-linux.yml" - --endpoint-url "${{ secrets.R2_ENDPOINT }}" |
+              python3 "$GITHUB_WORKSPACE/.github/scripts/check-stable.py" "$TAG" "$STAGING_DIR/$METADATA_FILE"
           fi
 
           for f in "$STAGING_DIR"/*; do
