@@ -625,9 +625,8 @@ jobs:
           fi
 
           if [ "${{ steps.upload.outputs.explicit_tag }}" = "true" ]; then
-            set -o pipefail
-            aws s3 cp "${MAC_TARGET}/latest-mac.yml" - --endpoint-url "${{ secrets.R2_ENDPOINT }}" |
-              python3 "$GITHUB_WORKSPACE/.github/scripts/check-stable.py" "$TAG" "$RELEASE_DIR/latest-mac.yml"
+            python3 "$GITHUB_WORKSPACE/.github/scripts/check-stable.py" "$TAG" "$RELEASE_DIR/latest-mac.yml" \
+              "${MAC_TARGET}/latest-mac.yml" "${{ secrets.R2_ENDPOINT }}"
           fi
 
           for f in "$STAGING_DIR"/*; do
@@ -1643,9 +1642,8 @@ jobs:
           fi
 
           if [ "${{ steps.upload.outputs.explicit_tag }}" = "true" ]; then
-            set -o pipefail
-            aws s3 cp "${LINUX_TARGET}/latest-linux.yml" - --endpoint-url "${{ secrets.R2_ENDPOINT }}" |
-              python3 "$GITHUB_WORKSPACE/.github/scripts/check-stable.py" "$TAG" "$STAGING_DIR/$METADATA_FILE"
+            python3 "$GITHUB_WORKSPACE/.github/scripts/check-stable.py" "$TAG" "$STAGING_DIR/$METADATA_FILE" \
+              "${LINUX_TARGET}/latest-linux.yml" "${{ secrets.R2_ENDPOINT }}"
           fi
 
           for f in "$STAGING_DIR"/*; do
@@ -1966,9 +1964,8 @@ jobs:
           fi
 
           if [ "${{ steps.upload.outputs.explicit_tag }}" = "true" ]; then
-            set -o pipefail
-            aws s3 cp "${LINUX_TARGET}/latest-linux.yml" - --endpoint-url "${{ secrets.R2_ENDPOINT }}" |
-              python3 "$GITHUB_WORKSPACE/.github/scripts/check-stable.py" "$TAG" "$STAGING_DIR/$METADATA_FILE"
+            python3 "$GITHUB_WORKSPACE/.github/scripts/check-stable.py" "$TAG" "$STAGING_DIR/$METADATA_FILE" \
+              "${LINUX_TARGET}/latest-linux.yml" "${{ secrets.R2_ENDPOINT }}"
           fi
 
           for f in "$STAGING_DIR"/*; do
