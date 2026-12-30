@@ -49,7 +49,7 @@ env:
   # Sparse-checkout cones required to install, build, verify, and package Desktop + core-v2.
   # Root files (package.json, pnpm-lock.yaml, pnpm-workspace.yaml, tailos-runtime.lock, etc.)
   # are included automatically by git sparse-checkout --cone.
-  DESKTOP_SPARSE_DIRS: "apps/desktop core-v2 packages scripts shared tools"
+  DESKTOP_SPARSE_DIRS: "apps/desktop core-v2 fixtures/chat packages scripts shared tools"
 
 jobs:
   build-mac-arm64:
