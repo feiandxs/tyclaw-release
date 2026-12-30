@@ -46,6 +46,10 @@ env:
   # Stable ZIP/blockmap and Windows artifacts are retained for OTA rollback.
   # macOS DMG is only the website installer and is pruned to the latest per architecture.
   R2_STABLE_RELEASES_TO_KEEP: "5"
+  # Sparse-checkout cones required to install, build, verify, and package Desktop + core-v2.
+  # Root files (package.json, pnpm-lock.yaml, pnpm-workspace.yaml, tailos-runtime.lock, etc.)
+  # are included automatically by git sparse-checkout --cone.
+  DESKTOP_SPARSE_DIRS: "apps/desktop core-v2 packages scripts shared tools"
 
 jobs:
   build-mac-arm64:
@@ -63,19 +67,49 @@ jobs:
           sparse-checkout: .github/scripts
       - name: Clone source from GitLab
         run: |
+          set -euo pipefail
+          export GIT_LFS_SKIP_SMUDGE=1
           REPO_URL="https://${{ secrets.GITLAB_DEPLOY_TOKEN_USER }}:${{ secrets.GITLAB_DEPLOY_TOKEN_PASS }}@gitlab.apexdata.com.cn/ty/triomate.git"
           if [ -n "$TAG" ]; then
             [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
-            git clone --depth 1 --branch "$TAG" "$REPO_URL" source
+            git clone --depth 1 --filter=blob:none --no-checkout --branch "$TAG" "$REPO_URL" source
+          else
+            echo "No tag provided, cloning default branch HEAD"
+            git clone --depth 1 --filter=blob:none --no-checkout "$REPO_URL" source
+          fi
+          git -C source sparse-checkout init --cone
+          git -C source sparse-checkout set $DESKTOP_SPARSE_DIRS
+          git -C source checkout --quiet
+          if [ -n "$TAG" ]; then
             commit=$(git -C source rev-parse --verify "refs/tags/${TAG}^{commit}")
             if [[ "$(git -C source rev-parse HEAD)" != "$commit" ||
                   ( -n "$EXPECTED_SHA" && "$commit" != "$EXPECTED_SHA" ) ]]; then
               echo "Release tag, checkout and expected SHA disagree" >&2
               exit 1
             fi
-          else
-            echo "No tag provided, cloning default branch HEAD"
-            git clone --depth 1 "$REPO_URL" source
+          fi
+          unset GIT_LFS_SKIP_SMUDGE
+          cd source
+          git lfs install --local
+          # Git LFS 3.x scans HEAD with ls-tree -rl before applying --include; temporarily disable
+          # partial-clone promisor so it does not lazy-fetch blobs outside sparse-checkout cones.
+          if [ "$(git config --get remote.origin.promisor || true)" = "true" ] &&
+             [ "$(git config --get remote.origin.partialclonefilter || true)" = "blob:none" ]; then
+            restore_partial_clone() {
+              git config remote.origin.promisor true
+              git config remote.origin.partialclonefilter blob:none
+            }
+            git sparse-checkout reapply --sparse-index || git sparse-checkout reapply
+            trap restore_partial_clone EXIT
+            git config --unset remote.origin.partialclonefilter
+            git config --unset remote.origin.promisor
+          fi
+          git lfs pull --include="apps/desktop/**" --exclude=""
+          pointers=$(find apps/desktop -type f -size -1025c \
+            -exec sh -c 'grep -lF "version https://git-lfs.github.com/spec/v1" "$@" || test "$?" = 1' sh {} +)
+          if [ -n "$pointers" ]; then
+            printf 'Unresolved LFS pointers in apps/desktop:\n%s\n' "$pointers" >&2
+            exit 1
           fi
 
       - name: Setup pnpm
@@ -669,20 +703,51 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Clone source from GitLab
+        shell: bash
         run: |
-          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
-            $TAG = "${{ github.event.inputs.tag }}"
-          } else {
-            $TAG = "${{ github.event.client_payload.tag }}"
-          }
-          $repoUrl = "https://${{ secrets.GITLAB_DEPLOY_TOKEN_USER }}:${{ secrets.GITLAB_DEPLOY_TOKEN_PASS }}@gitlab.apexdata.com.cn/ty/triomate.git"
-          if ($TAG) {
-            Write-Host "Cloning tagged source: $TAG"
-            git clone --depth 1 --branch $TAG $repoUrl source
-          } else {
-            Write-Host "No tag provided, cloning default branch HEAD"
-            git clone --depth 1 $repoUrl source
-          }
+          set -euo pipefail
+          export GIT_LFS_SKIP_SMUDGE=1
+          REPO_URL="https://${{ secrets.GITLAB_DEPLOY_TOKEN_USER }}:${{ secrets.GITLAB_DEPLOY_TOKEN_PASS }}@gitlab.apexdata.com.cn/ty/triomate.git"
+          if [ -n "$TAG" ]; then
+            [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+            echo "Cloning tagged source: $TAG"
+            git clone --depth 1 --filter=blob:none --no-checkout --branch "$TAG" "$REPO_URL" source
+          else
+            echo "No tag provided, cloning default branch HEAD"
+            git clone --depth 1 --filter=blob:none --no-checkout "$REPO_URL" source
+          fi
+          git -C source sparse-checkout init --cone
+          git -C source sparse-checkout set $DESKTOP_SPARSE_DIRS
+          git -C source checkout --quiet
+          if [ -n "$TAG" ]; then
+            commit=$(git -C source rev-parse --verify "refs/tags/${TAG}^{commit}")
+            if [[ "$(git -C source rev-parse HEAD)" != "$commit" ||
+                  ( -n "$EXPECTED_SHA" && "$commit" != "$EXPECTED_SHA" ) ]]; then
+              echo "Release tag, checkout and expected SHA disagree" >&2
+              exit 1
+            fi
+          fi
+          unset GIT_LFS_SKIP_SMUDGE
+          cd source
+          git lfs install --local
+          if [ "$(git config --get remote.origin.promisor || true)" = "true" ] &&
+             [ "$(git config --get remote.origin.partialclonefilter || true)" = "blob:none" ]; then
+            restore_partial_clone() {
+              git config remote.origin.promisor true
+              git config remote.origin.partialclonefilter blob:none
+            }
+            git sparse-checkout reapply --sparse-index || git sparse-checkout reapply
+            trap restore_partial_clone EXIT
+            git config --unset remote.origin.partialclonefilter
+            git config --unset remote.origin.promisor
+          fi
+          git lfs pull --include="apps/desktop/**" --exclude=""
+          pointers=$(find apps/desktop -type f -size -1025c \
+            -exec sh -c 'grep -lF "version https://git-lfs.github.com/spec/v1" "$@" || test "$?" = 1' sh {} +)
+          if [ -n "$pointers" ]; then
+            printf 'Unresolved LFS pointers in apps/desktop:\n%s\n' "$pointers" >&2
+            exit 1
+          fi
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v5
@@ -1225,23 +1290,48 @@ jobs:
           sparse-checkout: .github/scripts
       - name: Clone source from GitLab
         run: |
+          set -euo pipefail
+          export GIT_LFS_SKIP_SMUDGE=1
           REPO_URL="https://${{ secrets.GITLAB_DEPLOY_TOKEN_USER }}:${{ secrets.GITLAB_DEPLOY_TOKEN_PASS }}@gitlab.apexdata.com.cn/ty/triomate.git"
           if [ -n "$TAG" ]; then
             [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
-            git clone --depth 1 --branch "$TAG" "$REPO_URL" source
+            git clone --depth 1 --filter=blob:none --no-checkout --branch "$TAG" "$REPO_URL" source
+          else
+            echo "No tag provided, cloning default branch HEAD"
+            git clone --depth 1 --filter=blob:none --no-checkout "$REPO_URL" source
+          fi
+          git -C source sparse-checkout init --cone
+          git -C source sparse-checkout set $DESKTOP_SPARSE_DIRS
+          git -C source checkout --quiet
+          if [ -n "$TAG" ]; then
             commit=$(git -C source rev-parse --verify "refs/tags/${TAG}^{commit}")
             if [[ "$(git -C source rev-parse HEAD)" != "$commit" ||
                   ( -n "$EXPECTED_SHA" && "$commit" != "$EXPECTED_SHA" ) ]]; then
               echo "Release tag, checkout and expected SHA disagree" >&2
               exit 1
             fi
-          else
-            echo "No tag provided, cloning default branch HEAD"
-            git clone --depth 1 "$REPO_URL" source
           fi
+          unset GIT_LFS_SKIP_SMUDGE
           cd source
           git lfs install --local
-          git lfs pull
+          if [ "$(git config --get remote.origin.promisor || true)" = "true" ] &&
+             [ "$(git config --get remote.origin.partialclonefilter || true)" = "blob:none" ]; then
+            restore_partial_clone() {
+              git config remote.origin.promisor true
+              git config remote.origin.partialclonefilter blob:none
+            }
+            git sparse-checkout reapply --sparse-index || git sparse-checkout reapply
+            trap restore_partial_clone EXIT
+            git config --unset remote.origin.partialclonefilter
+            git config --unset remote.origin.promisor
+          fi
+          git lfs pull --include="apps/desktop/**" --exclude=""
+          pointers=$(find apps/desktop -type f -size -1025c \
+            -exec sh -c 'grep -lF "version https://git-lfs.github.com/spec/v1" "$@" || test "$?" = 1' sh {} +)
+          if [ -n "$pointers" ]; then
+            printf 'Unresolved LFS pointers in apps/desktop:\n%s\n' "$pointers" >&2
+            exit 1
+          fi
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v5
@@ -1664,25 +1754,50 @@ jobs:
           sparse-checkout: .github/scripts
       - name: Clone source from GitLab
         run: |
+          set -euo pipefail
+          export GIT_LFS_SKIP_SMUDGE=1
           REPO_URL="https://${{ secrets.GITLAB_DEPLOY_TOKEN_USER }}:${{ secrets.GITLAB_DEPLOY_TOKEN_PASS }}@gitlab.apexdata.com.cn/ty/triomate.git"
           if [ -n "$TAG" ]; then
             [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
-            git clone --depth 1 --branch "$TAG" "$REPO_URL" source
+            git clone --depth 1 --filter=blob:none --no-checkout --branch "$TAG" "$REPO_URL" source
+          else
+            echo "No tag provided, cloning default branch HEAD"
+            git clone --depth 1 --filter=blob:none --no-checkout "$REPO_URL" source
+          fi
+          git -C source sparse-checkout init --cone
+          git -C source sparse-checkout set $DESKTOP_SPARSE_DIRS
+          git -C source checkout --quiet
+          if [ -n "$TAG" ]; then
             commit=$(git -C source rev-parse --verify "refs/tags/${TAG}^{commit}")
             if [[ "$(git -C source rev-parse HEAD)" != "$commit" ||
                   ( -n "$EXPECTED_SHA" && "$commit" != "$EXPECTED_SHA" ) ]]; then
               echo "Release tag, checkout and expected SHA disagree" >&2
               exit 1
             fi
-          else
-            echo "No tag provided, cloning default branch HEAD"
-            git clone --depth 1 "$REPO_URL" source
           fi
+          unset GIT_LFS_SKIP_SMUDGE
           cd source
           # Spark deployment lesson: a clone without materialized LFS assets
-          # produced broken app images/icons. Always pull LFS before building.
+          # produced broken app images/icons. Always pull desktop LFS before building.
           git lfs install --local
-          git lfs pull
+          if [ "$(git config --get remote.origin.promisor || true)" = "true" ] &&
+             [ "$(git config --get remote.origin.partialclonefilter || true)" = "blob:none" ]; then
+            restore_partial_clone() {
+              git config remote.origin.promisor true
+              git config remote.origin.partialclonefilter blob:none
+            }
+            git sparse-checkout reapply --sparse-index || git sparse-checkout reapply
+            trap restore_partial_clone EXIT
+            git config --unset remote.origin.partialclonefilter
+            git config --unset remote.origin.promisor
+          fi
+          git lfs pull --include="apps/desktop/**" --exclude=""
+          pointers=$(find apps/desktop -type f -size -1025c \
+            -exec sh -c 'grep -lF "version https://git-lfs.github.com/spec/v1" "$@" || test "$?" = 1' sh {} +)
+          if [ -n "$pointers" ]; then
+            printf 'Unresolved LFS pointers in apps/desktop:\n%s\n' "$pointers" >&2
+            exit 1
+          fi
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v5
@@ -2000,6 +2115,7 @@ jobs:
           esac
           EOF
 
+          export GIT_LFS_SKIP_SMUDGE=1
           export GIT_ASKPASS="$ASKPASS_SCRIPT"
           export GIT_TERMINAL_PROMPT=0
           export GIT_CONFIG_COUNT=1
@@ -2007,7 +2123,10 @@ jobs:
           export GIT_CONFIG_VALUE_0=""
           REPO_URL="https://gitlab.apexdata.com.cn/ty/triomate.git"
 
-          git clone --depth 1 --branch "$TAG" "$REPO_URL" source
+          git clone --depth 1 --filter=blob:none --no-checkout --branch "$TAG" "$REPO_URL" source
+          git -C source sparse-checkout init --cone
+          git -C source sparse-checkout set apps/desktop/changelogs scripts/release
+          git -C source checkout --quiet
           commit=$(git -C source rev-parse --verify "refs/tags/${TAG}^{commit}")
           if [[ "$(git -C source rev-parse HEAD)" != "$commit" ||
                 ( -n "$EXPECTED_SHA" && "$commit" != "$EXPECTED_SHA" ) ]]; then
@@ -2025,7 +2144,10 @@ jobs:
             SCRIPT_ROOT="source"
           else
             echo "Tagged source does not include changelog-publish.mjs; cloning main scripts"
-            git clone --depth 1 --branch main "$REPO_URL" script-source
+            git clone --depth 1 --filter=blob:none --no-checkout --branch main "$REPO_URL" script-source
+            git -C script-source sparse-checkout init --cone
+            git -C script-source sparse-checkout set scripts/release
+            git -C script-source checkout --quiet
             SCRIPT_ROOT="script-source"
           fi
 
