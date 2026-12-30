@@ -89,6 +89,7 @@ jobs:
           esac
           EOF
 
+          export GIT_LFS_SKIP_SMUDGE=1
           export GIT_ASKPASS="$ASKPASS_SCRIPT"
           export GIT_TERMINAL_PROMPT=0
           export GIT_CONFIG_COUNT=1
@@ -99,19 +100,27 @@ jobs:
           clone_ref() {
             local ref="$1"
             local dest="$2"
+            shift 2
             rm -rf "$dest"
             if [[ "$ref" =~ ^[0-9a-fA-F]{40}$ ]]; then
               git init "$dest"
               git -C "$dest" remote add origin "$REPO_URL"
-              git -C "$dest" fetch --depth 1 origin "$ref"
-              git -C "$dest" checkout --detach FETCH_HEAD
+              git -C "$dest" config remote.origin.promisor true
+              git -C "$dest" config remote.origin.partialclonefilter blob:none
+              git -C "$dest" sparse-checkout init --cone
+              git -C "$dest" sparse-checkout set "$@"
+              git -C "$dest" fetch --depth 1 --filter=blob:none origin "$ref"
+              git -C "$dest" checkout --quiet --detach FETCH_HEAD
             else
-              git clone --depth 1 --branch "$ref" "$REPO_URL" "$dest"
+              git clone --depth 1 --filter=blob:none --no-checkout --branch "$ref" "$REPO_URL" "$dest"
+              git -C "$dest" sparse-checkout init --cone
+              git -C "$dest" sparse-checkout set "$@"
+              git -C "$dest" checkout --quiet
             fi
           }
 
-          clone_ref "$SCRIPT_REF" script-source
-          clone_ref "$SOURCE_REF" data-source
+          clone_ref "$SCRIPT_REF" script-source scripts/release
+          clone_ref "$SOURCE_REF" data-source apps/desktop/changelogs
 
           SCRIPT_SHA=$(git -C script-source rev-parse HEAD)
           SOURCE_SHA=$(git -C data-source rev-parse HEAD)
