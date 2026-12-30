@@ -1,0 +1,289 @@
+name: Seed Changelog v2
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: "GitLab ref (branch, tag, or full SHA) containing the full changelog source"
+        required: false
+        default: "release/desktop-v2.6"
+        type: string
+      script_ref:
+        description: "GitLab ref (branch, tag, or full SHA) containing scripts/release/changelog-{build,publish}.mjs"
+        required: false
+        default: "main"
+        type: string
+      dry_run:
+        description: "Validate and build changelog v2 artifacts without uploading to R2"
+        required: false
+        default: false
+        type: boolean
+
+# Serialize with desktop release publication so a full seed never races a tagged release publish.
+concurrency:
+  group: desktop-release-publication
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: "22"
+  YAML_PACKAGE_VERSION: "2.9.0"
+  R2_BUCKET: "files"
+  R2_RELEASE_PREFIX: "releases/tyclaw"
+  R2_PUBLIC_BASE_URL: "https://s3.ty-smart.ai"
+
+jobs:
+  seed-changelog-v2:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate inputs
+        id: inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          SOURCE_REF="${{ inputs.source_ref }}"
+          SCRIPT_REF="${{ inputs.script_ref }}"
+          DRY_RUN="${{ inputs.dry_run }}"
+
+          if [ -z "$SOURCE_REF" ]; then
+            SOURCE_REF="release/desktop-v2.6"
+          fi
+          if [ -z "$SCRIPT_REF" ]; then
+            SCRIPT_REF="main"
+          fi
+
+          REF_RE='^[A-Za-z0-9._/-]+$'
+          [[ "$SOURCE_REF" =~ $REF_RE ]] || { echo "Invalid source_ref: $SOURCE_REF" >&2; exit 1; }
+          [[ "$SCRIPT_REF" =~ $REF_RE ]] || { echo "Invalid script_ref: $SCRIPT_REF" >&2; exit 1; }
+
+          echo "source_ref=$SOURCE_REF" >> "$GITHUB_OUTPUT"
+          echo "script_ref=$SCRIPT_REF" >> "$GITHUB_OUTPUT"
+          echo "dry_run=$DRY_RUN" >> "$GITHUB_OUTPUT"
+          echo "Resolved source_ref: $SOURCE_REF"
+          echo "Resolved script_ref: $SCRIPT_REF"
+          echo "Resolved dry_run: $DRY_RUN"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Clone changelog scripts and source from GitLab
+        id: clone
+        shell: bash
+        env:
+          GITLAB_DEPLOY_TOKEN_USER: ${{ secrets.GITLAB_DEPLOY_TOKEN_USER }}
+          GITLAB_DEPLOY_TOKEN_PASS: ${{ secrets.GITLAB_DEPLOY_TOKEN_PASS }}
+          SOURCE_REF: ${{ steps.inputs.outputs.source_ref }}
+          SCRIPT_REF: ${{ steps.inputs.outputs.script_ref }}
+        run: |
+          set -euo pipefail
+
+          ASKPASS_SCRIPT=$(mktemp)
+          chmod 700 "$ASKPASS_SCRIPT"
+          trap 'rm -f "$ASKPASS_SCRIPT"' EXIT
+          cat > "$ASKPASS_SCRIPT" <<'EOF'
+          #!/usr/bin/env bash
+          case "$1" in
+            *Username*) printf '%s\n' "$GITLAB_DEPLOY_TOKEN_USER" ;;
+            *Password*) printf '%s\n' "$GITLAB_DEPLOY_TOKEN_PASS" ;;
+          esac
+          EOF
+
+          export GIT_ASKPASS="$ASKPASS_SCRIPT"
+          export GIT_TERMINAL_PROMPT=0
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="credential.helper"
+          export GIT_CONFIG_VALUE_0=""
+          REPO_URL="https://gitlab.apexdata.com.cn/ty/triomate.git"
+
+          clone_ref() {
+            local ref="$1"
+            local dest="$2"
+            rm -rf "$dest"
+            if [[ "$ref" =~ ^[0-9a-fA-F]{40}$ ]]; then
+              git init "$dest"
+              git -C "$dest" remote add origin "$REPO_URL"
+              git -C "$dest" fetch --depth 1 origin "$ref"
+              git -C "$dest" checkout --detach FETCH_HEAD
+            else
+              git clone --depth 1 --branch "$ref" "$REPO_URL" "$dest"
+            fi
+          }
+
+          clone_ref "$SCRIPT_REF" script-source
+          clone_ref "$SOURCE_REF" data-source
+
+          SCRIPT_SHA=$(git -C script-source rev-parse HEAD)
+          SOURCE_SHA=$(git -C data-source rev-parse HEAD)
+          echo "script_sha=$SCRIPT_SHA" >> "$GITHUB_OUTPUT"
+          echo "source_sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+          echo "Checked out script_ref ($SCRIPT_REF) at $SCRIPT_SHA"
+          echo "Checked out source_ref ($SOURCE_REF) at $SOURCE_SHA"
+
+          test -f script-source/scripts/release/changelog-build.mjs || {
+            echo "Missing script-source/scripts/release/changelog-build.mjs at $SCRIPT_SHA" >&2
+            exit 1
+          }
+          test -f script-source/scripts/release/changelog-publish.mjs || {
+            echo "Missing script-source/scripts/release/changelog-publish.mjs at $SCRIPT_SHA" >&2
+            exit 1
+          }
+
+      - name: Install minimal yaml dependency
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p yaml-deps
+          npm --prefix yaml-deps install --no-save --no-package-lock "yaml@${YAML_PACKAGE_VERSION}"
+          rm -rf script-source/scripts/release/node_modules
+          cp -r yaml-deps/node_modules script-source/scripts/release/node_modules
+          node -e 'import("./script-source/scripts/release/changelog-build.mjs").then((m) => console.log("Loaded changelog-build locales:", m.CANONICAL_LOCALES.join(",")))'
+
+      - name: Seed changelog v2 to R2
+        id: seed
+        shell: bash
+        env:
+          DRY_RUN: ${{ steps.inputs.outputs.dry_run }}
+          R2_RELEASE_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_RELEASE_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_RELEASE_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_RELEASE_BUCKET: ${{ env.R2_BUCKET }}
+          R2_RELEASE_PREFIX: ${{ env.R2_RELEASE_PREFIX }}
+        run: |
+          set -euo pipefail
+
+          SOURCE_ARGS=()
+          if [ -d "data-source/apps/desktop/changelogs" ] && find "data-source/apps/desktop/changelogs" -maxdepth 1 -name '*.yml' -type f | grep -q .; then
+            SOURCE_MODE="dir"
+            SOURCE_ARGS=(--source-dir "data-source/apps/desktop/changelogs")
+          elif [ -f "data-source/apps/desktop/changelog.yml" ]; then
+            SOURCE_MODE="legacy"
+            SOURCE_ARGS=(--legacy-file "data-source/apps/desktop/changelog.yml")
+          else
+            echo "Neither apps/desktop/changelogs/*.yml nor apps/desktop/changelog.yml found in data-source" >&2
+            exit 1
+          fi
+
+          echo "Using changelog source mode: $SOURCE_MODE"
+          echo "source_mode=$SOURCE_MODE" >> "$GITHUB_OUTPUT"
+
+          echo "=== Build verification summary ==="
+          node script-source/scripts/release/changelog-publish.mjs build "${SOURCE_ARGS[@]}"
+
+          SEED_ARGS=("${SOURCE_ARGS[@]}" --prefix "${R2_RELEASE_PREFIX}")
+          if [ "$DRY_RUN" = "true" ]; then
+            SEED_ARGS+=(--dry-run)
+          fi
+
+          echo "=== Executing changelog-publish.mjs seed (dry_run=${DRY_RUN}) ==="
+          SEED_OUTPUT=$(node script-source/scripts/release/changelog-publish.mjs seed "${SEED_ARGS[@]}")
+          echo "$SEED_OUTPUT"
+
+          TOTAL_VERSIONS=$(node -e 'const data = JSON.parse(process.argv[1]); console.log(data.totalVersions);' "$SEED_OUTPUT")
+          LATEST_VERSION=$(node -e 'const data = JSON.parse(process.argv[1]); console.log(data.latestVersion);' "$SEED_OUTPUT")
+          OBJECT_COUNT=$(node -e 'const data = JSON.parse(process.argv[1]); console.log(data.objectCount);' "$SEED_OUTPUT")
+
+          echo "total_versions=$TOTAL_VERSIONS" >> "$GITHUB_OUTPUT"
+          echo "latest_version=$LATEST_VERSION" >> "$GITHUB_OUTPUT"
+          echo "object_count=$OBJECT_COUNT" >> "$GITHUB_OUTPUT"
+
+      - name: Verify R2 public changelog v2 and legacy endpoints
+        if: ${{ steps.inputs.outputs.dry_run != 'true' }}
+        shell: bash
+        env:
+          R2_PUBLIC_BASE_URL: ${{ env.R2_PUBLIC_BASE_URL }}
+          R2_RELEASE_PREFIX: ${{ env.R2_RELEASE_PREFIX }}
+          EXPECTED_TOTAL: ${{ steps.seed.outputs.total_versions }}
+          EXPECTED_LATEST: ${{ steps.seed.outputs.latest_version }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import { createRequire } from "node:module";
+          import path from "node:path";
+
+          const req = createRequire(path.resolve("script-source/scripts/release/changelog-build.mjs"));
+          const YAML = req("yaml");
+
+          const baseUrl = `${process.env.R2_PUBLIC_BASE_URL.replace(/\/+$/, "")}/${process.env.R2_RELEASE_PREFIX.replace(/^\/+|\/+$/g, "")}`;
+          const expectedTotal = Number.parseInt(process.env.EXPECTED_TOTAL, 10);
+          const expectedLatest = process.env.EXPECTED_LATEST;
+          const locales = ["zh-CN", "zh-HK", "en", "es", "pt"];
+          const cacheBust = `verify=${Date.now()}`;
+
+          async function fetchWithRetry(url, attempts = 3) {
+            let lastError;
+            for (let i = 1; i <= attempts; i += 1) {
+              try {
+                const res = await fetch(url, { headers: { "cache-control": "no-cache" } });
+                const body = await res.text();
+                if (res.status === 200) {
+                  return {
+                    status: res.status,
+                    contentType: res.headers.get("content-type") ?? "",
+                    bytes: Buffer.byteLength(body, "utf8"),
+                    body,
+                  };
+                }
+                lastError = new Error(`HTTP ${res.status} for ${url}`);
+              } catch (error) {
+                lastError = error;
+              }
+              if (i < attempts) {
+                await new Promise((resolve) => setTimeout(resolve, 2000));
+              }
+            }
+            throw lastError;
+          }
+
+          function assert(condition, message) {
+            if (!condition) {
+              throw new Error(`Verification failed: ${message}`);
+            }
+          }
+
+          const indexRes = await fetchWithRetry(`${baseUrl}/changelog/v2/index.json?${cacheBust}`);
+          assert(indexRes.contentType.includes("application/json"), `index.json content-type=${indexRes.contentType}`);
+          const indexJson = JSON.parse(indexRes.body);
+          assert(indexJson.schemaVersion === 2, `index schemaVersion=${indexJson.schemaVersion}`);
+          assert(indexJson.totalVersions === expectedTotal, `index totalVersions=${indexJson.totalVersions} != ${expectedTotal}`);
+          assert(indexJson.latestVersion === expectedLatest, `index latestVersion=${indexJson.latestVersion} != ${expectedLatest}`);
+          console.log(`OK index.json: ${indexRes.bytes} B, totalVersions=${indexJson.totalVersions}, latestVersion=${indexJson.latestVersion}, content-type=${indexRes.contentType}`);
+
+          for (const locale of locales) {
+            const recentRes = await fetchWithRetry(`${baseUrl}/changelog/v2/${locale}/recent.json?${cacheBust}`);
+            assert(recentRes.contentType.includes("application/json"), `${locale}/recent.json content-type=${recentRes.contentType}`);
+            assert(recentRes.bytes <= 35840, `${locale}/recent.json bytes=${recentRes.bytes} > 35840`);
+            const recentJson = JSON.parse(recentRes.body);
+            assert(recentJson.locale === locale, `${locale}/recent.json locale=${recentJson.locale}`);
+            assert(recentJson.scope === "recent", `${locale}/recent.json scope=${recentJson.scope}`);
+            assert(recentJson.releases[0]?.version === expectedLatest, `${locale}/recent.json first version=${recentJson.releases[0]?.version}`);
+            console.log(`OK ${locale}/recent.json: ${recentRes.bytes} B, releases=${recentJson.releases.length}, latest=${recentJson.releases[0]?.version}`);
+          }
+
+          const year2026 = indexJson.years.find((item) => item.year === "2026");
+          assert(Boolean(year2026), "index.json missing year 2026 entry");
+          const archiveRes = await fetchWithRetry(`${baseUrl}/changelog/v2/en/archive-2026.json?${cacheBust}`);
+          assert(archiveRes.contentType.includes("application/json"), `en/archive-2026.json content-type=${archiveRes.contentType}`);
+          const archiveJson = JSON.parse(archiveRes.body);
+          assert(archiveJson.locale === "en", `en/archive-2026.json locale=${archiveJson.locale}`);
+          assert(archiveJson.year === "2026", `en/archive-2026.json year=${archiveJson.year}`);
+          assert(archiveJson.releases.length === year2026.count, `en/archive-2026.json releases=${archiveJson.releases.length} != ${year2026.count}`);
+          console.log(`OK en/archive-2026.json: ${archiveRes.bytes} B, releases=${archiveJson.releases.length}`);
+
+          const versionRes = await fetchWithRetry(`${baseUrl}/changelog/v2/versions/${expectedLatest}.json?${cacheBust}`);
+          assert(versionRes.contentType.includes("application/json"), `versions/${expectedLatest}.json content-type=${versionRes.contentType}`);
+          const versionJson = JSON.parse(versionRes.body);
+          assert(versionJson.version === expectedLatest, `versions/${expectedLatest}.json version=${versionJson.version}`);
+          for (const locale of locales) {
+            assert(Array.isArray(versionJson.entries?.[locale]) && versionJson.entries[locale].length > 0, `versions/${expectedLatest}.json missing entries.${locale}`);
+          }
+          console.log(`OK versions/${expectedLatest}.json: ${versionRes.bytes} B, title.zh-CN=${versionJson.title?.["zh-CN"] ?? "<none>"}`);
+
+          const legacyRes = await fetchWithRetry(`${baseUrl}/changelog.yml?${cacheBust}`);
+          assert(legacyRes.contentType.includes("yaml"), `changelog.yml content-type=${legacyRes.contentType}`);
+          const legacyParsed = YAML.parse(legacyRes.body);
+          assert(Array.isArray(legacyParsed?.versions), "changelog.yml missing versions array");
+          assert(legacyParsed.versions.length === expectedTotal, `changelog.yml versions=${legacyParsed.versions.length} != ${expectedTotal}`);
+          assert(String(legacyParsed.versions[0]?.version) === expectedLatest, `changelog.yml latest=${legacyParsed.versions[0]?.version}`);
+          console.log(`OK changelog.yml: ${legacyRes.bytes} B, versions=${legacyParsed.versions.length}, latest=${legacyParsed.versions[0]?.version}, content-type=${legacyRes.contentType}`);
+          NODE
