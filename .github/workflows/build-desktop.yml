@@ -637,10 +637,6 @@ jobs:
           done
 
           if [ "${{ steps.upload.outputs.explicit_tag }}" = "true" ]; then
-            if [ -f "changelog.yml" ]; then
-              aws s3 cp "changelog.yml" "${ROOT_TARGET}/changelog.yml" \
-                --endpoint-url "${{ secrets.R2_ENDPOINT }}"
-            fi
             aws s3 cp "$RELEASE_DIR/latest-mac.yml" "${MAC_TARGET}/latest-mac.yml" \
               --endpoint-url "${{ secrets.R2_ENDPOINT }}"
           else
@@ -1137,14 +1133,6 @@ jobs:
           "$BUNDLED_PYTHON" --version
           node scripts/smoke-test-app.mjs "$APP_EXE"
 
-      - name: Prepare changelog
-        working-directory: source/apps/desktop
-        shell: bash
-        run: |
-          VERSION="${{ steps.pkg.outputs.app_version }}"
-          mkdir -p "release/${VERSION}"
-          cp changelog.yml "release/${VERSION}/"
-
       - name: Upload to R2
         working-directory: source/apps/desktop
         shell: bash
@@ -1162,11 +1150,6 @@ jobs:
           WIN_TARGET="${ROOT_TARGET}/windows/x64"
 
           pip3 install awscli --quiet
-
-          if [ "${{ steps.upload.outputs.explicit_tag }}" = "true" ]; then
-            aws s3 cp "$RELEASE_DIR/changelog.yml" "${ROOT_TARGET}/changelog.yml" \
-              --endpoint-url "${{ secrets.R2_ENDPOINT }}"
-          fi
 
           if [ "${{ steps.upload.outputs.explicit_tag }}" != "true" ]; then
             EXISTING_DEV_FILES=$(aws s3 ls "${WIN_TARGET}/" \
@@ -1653,11 +1636,6 @@ jobs:
               --endpoint-url "${{ secrets.R2_ENDPOINT }}"
           done
 
-          if [ "${{ steps.upload.outputs.explicit_tag }}" = "true" ] && [ -f changelog.yml ]; then
-            aws s3 cp changelog.yml "${ROOT_TARGET}/changelog.yml" \
-              --endpoint-url "${{ secrets.R2_ENDPOINT }}"
-          fi
-
   build-linux-arm64:
     if: >-
       ${{
@@ -1975,9 +1953,134 @@ jobs:
               --endpoint-url "${{ secrets.R2_ENDPOINT }}"
           done
 
-          if [ "${{ steps.upload.outputs.explicit_tag }}" = "true" ] && [ -f changelog.yml ]; then
-            aws s3 cp changelog.yml "${ROOT_TARGET}/changelog.yml" \
-              --endpoint-url "${{ secrets.R2_ENDPOINT }}"
+  publish-changelog:
+    runs-on: ubuntu-latest
+    needs: [build-mac-arm64, build-win, build-linux-x64, build-linux-arm64]
+    if: >-
+      ${{
+        always() &&
+        (
+          (github.event_name == 'workflow_dispatch' && github.event.inputs.tag) ||
+          (github.event_name == 'repository_dispatch' && github.event.client_payload.tag)
+        ) &&
+        contains(fromJSON('["success","skipped"]'), needs.build-mac-arm64.result) &&
+        contains(fromJSON('["success","skipped"]'), needs.build-win.result) &&
+        contains(fromJSON('["success","skipped"]'), needs.build-linux-x64.result) &&
+        contains(fromJSON('["success","skipped"]'), needs.build-linux-arm64.result) &&
+        (needs.build-mac-arm64.result == 'success' || needs.build-win.result == 'success' || needs.build-linux-x64.result == 'success' || needs.build-linux-arm64.result == 'success')
+      }}
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Clone tagged source and resolve publish scripts from GitLab
+        id: source
+        shell: bash
+        env:
+          GITLAB_DEPLOY_TOKEN_USER: ${{ secrets.GITLAB_DEPLOY_TOKEN_USER }}
+          GITLAB_DEPLOY_TOKEN_PASS: ${{ secrets.GITLAB_DEPLOY_TOKEN_PASS }}
+        run: |
+          set -euo pipefail
+
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "Invalid release tag: $TAG" >&2
+            exit 1
+          }
+
+          ASKPASS_SCRIPT=$(mktemp)
+          chmod 700 "$ASKPASS_SCRIPT"
+          trap 'rm -f "$ASKPASS_SCRIPT"' EXIT
+          cat > "$ASKPASS_SCRIPT" <<'EOF'
+          #!/usr/bin/env bash
+          case "$1" in
+            *Username*) printf '%s\n' "$GITLAB_DEPLOY_TOKEN_USER" ;;
+            *Password*) printf '%s\n' "$GITLAB_DEPLOY_TOKEN_PASS" ;;
+          esac
+          EOF
+
+          export GIT_ASKPASS="$ASKPASS_SCRIPT"
+          export GIT_TERMINAL_PROMPT=0
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="credential.helper"
+          export GIT_CONFIG_VALUE_0=""
+          REPO_URL="https://gitlab.apexdata.com.cn/ty/triomate.git"
+
+          git clone --depth 1 --branch "$TAG" "$REPO_URL" source
+          commit=$(git -C source rev-parse --verify "refs/tags/${TAG}^{commit}")
+          if [[ "$(git -C source rev-parse HEAD)" != "$commit" ||
+                ( -n "$EXPECTED_SHA" && "$commit" != "$EXPECTED_SHA" ) ]]; then
+            echo "Release tag, checkout and expected SHA disagree" >&2
+            exit 1
+          fi
+
+          VERSION=$(node -p "require('./source/apps/desktop/package.json').version")
+          if [ "v${VERSION}" != "$TAG" ]; then
+            echo "Package version (${VERSION}) does not match release tag (${TAG})" >&2
+            exit 1
+          fi
+
+          if [ -f "source/scripts/release/changelog-publish.mjs" ] && [ -f "source/scripts/release/changelog-build.mjs" ]; then
+            SCRIPT_ROOT="source"
+          else
+            echo "Tagged source does not include changelog-publish.mjs; cloning main scripts"
+            git clone --depth 1 --branch main "$REPO_URL" script-source
+            SCRIPT_ROOT="script-source"
+          fi
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "script_root=$SCRIPT_ROOT" >> "$GITHUB_OUTPUT"
+          echo "Resolved release version: $VERSION (commit $commit, scripts from $SCRIPT_ROOT)"
+
+      - name: Install minimal yaml dependency
+        shell: bash
+        env:
+          SCRIPT_ROOT: ${{ steps.source.outputs.script_root }}
+        run: |
+          set -euo pipefail
+          mkdir -p yaml-deps
+          npm --prefix yaml-deps install --no-save --no-package-lock yaml@2.9.0
+          rm -rf "${SCRIPT_ROOT}/scripts/release/node_modules"
+          cp -r yaml-deps/node_modules "${SCRIPT_ROOT}/scripts/release/node_modules"
+
+      - name: Publish changelog v2 incrementally to R2
+        shell: bash
+        env:
+          VERSION: ${{ steps.source.outputs.version }}
+          SCRIPT_ROOT: ${{ steps.source.outputs.script_root }}
+          R2_RELEASE_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_RELEASE_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_RELEASE_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_RELEASE_BUCKET: ${{ env.R2_BUCKET }}
+          R2_RELEASE_PREFIX: ${{ env.R2_RELEASE_PREFIX }}
+        run: |
+          set -euo pipefail
+
+          if [ -f "source/apps/desktop/changelogs/${VERSION}.yml" ]; then
+            echo "Publishing v2 per-version changelog for ${VERSION}"
+            node "${SCRIPT_ROOT}/scripts/release/changelog-publish.mjs" publish \
+              --source-dir "source/apps/desktop/changelogs" \
+              --version "${VERSION}" \
+              --prefix "${R2_RELEASE_PREFIX}"
+          elif [ -f "source/apps/desktop/changelog.yml" ]; then
+            echo "Publishing legacy single-file changelog entry for ${VERSION} via incremental merge"
+            LEGACY_OUT_DIR=$(mktemp -d)
+            trap 'rm -rf "$LEGACY_OUT_DIR"' EXIT
+            node "${SCRIPT_ROOT}/scripts/release/changelog-build.mjs" migrate-from-legacy \
+              --legacy-file "source/apps/desktop/changelog.yml" \
+              --out-dir "$LEGACY_OUT_DIR"
+            test -f "${LEGACY_OUT_DIR}/${VERSION}.yml" || {
+              echo "Version ${VERSION} not found in source/apps/desktop/changelog.yml" >&2
+              exit 1
+            }
+            node "${SCRIPT_ROOT}/scripts/release/changelog-publish.mjs" publish \
+              --source-dir "$LEGACY_OUT_DIR" \
+              --version "${VERSION}" \
+              --prefix "${R2_RELEASE_PREFIX}"
+          else
+            echo "Missing changelog source for ${VERSION}: expected apps/desktop/changelogs/${VERSION}.yml or apps/desktop/changelog.yml" >&2
+            exit 1
           fi
 
   cleanup:
